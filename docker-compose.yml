@@ -1,0 +1,13 @@
+services:
+  bot:
+    build: .
+    container_name: realestate-bot
+    restart: always
+    env_file: .env
+    volumes:
+      # Google OAuth credentials (read-only)
+      - ./credentials.json:/app/credentials.json:ro
+      # OAuth token (writable — the SDK refreshes it automatically)
+      - ./token.json:/app/token.json
+      # Persist runtime data (logs, scraped JSON, keywords) outside the container
+      - ./.tmp:/app/.tmp

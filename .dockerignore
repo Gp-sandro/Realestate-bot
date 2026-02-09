@@ -1,0 +1,43 @@
+# Virtual environment
+venv/
+.venv/
+
+# Temporary / intermediate files
+.tmp/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs
+*.log
+
+# Git
+.git/
+.gitignore
+
+# Secrets (injected via env_file and volumes, not baked into image)
+.env
+credentials.json
+token.json
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Documentation (not needed at runtime)
+Agent.md
+CLIENT_REPORT.md
+DEVELOPER_REPORT.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+*.plan.md
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
