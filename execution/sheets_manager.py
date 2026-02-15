@@ -243,10 +243,44 @@ def content_to_rows(content_items: list[dict]) -> tuple[list[str], list[list]]:
     return header, rows
 
 
+def analysis_to_rows(analysis_items: list[dict]) -> tuple[list[str], list[list]]:
+    """Convert price analysis dicts to sheet rows. Returns (header, rows)."""
+    header = [
+        "Neighborhood", "Type", "Price (USD)", "Area (sqm)", "$/sqm",
+        "Market Avg $/sqm", "Market Low", "Market High",
+        "Deviation %", "Verdict", "Rooms", "Condition", "Floor",
+        "Comparables", "Analysis", "Analyzed At"
+    ]
+    rows = []
+    for item in analysis_items:
+        mr = item.get("market_range", {})
+        rows.append([
+            item.get("neighborhood", ""),
+            item.get("listing_type", ""),
+            str(item.get("price", "")),
+            str(item.get("area_sqm", "")),
+            str(item.get("price_per_sqm", "")),
+            str(item.get("market_avg_per_sqm", "")),
+            str(mr.get("low", "")),
+            str(mr.get("high", "")),
+            str(item.get("deviation_percent", "")),
+            item.get("verdict", ""),
+            str(item.get("rooms", "")),
+            item.get("condition", ""),
+            item.get("floor", ""),
+            str(item.get("comparables_count", 0)),
+            item.get("analysis", "")[:1000],
+            item.get("analyzed_at", ""),
+        ])
+    return header, rows
+
+
 def data_to_rows(data: list[dict], data_type: str = "listings") -> tuple[list[str], list[list]]:
     """Route to the correct row converter based on data type."""
     if data_type == "content":
         return content_to_rows(data)
+    if data_type == "market_analysis":
+        return analysis_to_rows(data)
     return listings_to_rows(data)
 
 # ---------------------------------------------------------------------------
@@ -258,8 +292,8 @@ def main():
     parser.add_argument("--action", required=True, choices=["append", "read", "check_duplicates", "track_usage"])
     parser.add_argument("--sheet", default="Sheet1", help="Sheet/tab name")
     parser.add_argument("--input", help="Input JSON path (for append)")
-    parser.add_argument("--data-type", default="listings", choices=["listings", "content"],
-                        help="Data format: listings (scraped) or content (generated)")
+    parser.add_argument("--data-type", default="listings", choices=["listings", "content", "market_analysis"],
+                        help="Data format: listings (scraped), content (generated), or market_analysis")
     parser.add_argument("--output", default=".tmp/sheet_data.json", help="Output path (for read)")
     parser.add_argument("--urls", help="File with URLs to check (for check_duplicates)")
     # track_usage fields
@@ -290,6 +324,10 @@ def main():
 
         with open(args.input, "r", encoding="utf-8") as f:
             data = json.load(f)
+
+        # Ensure data is a list (single-item inputs like analysis results get wrapped)
+        if isinstance(data, dict):
+            data = [data]
 
         # Deduplication (only for listings which have URLs)
         dupes = 0

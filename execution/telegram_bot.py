@@ -187,6 +187,54 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_price",
+            "description": "Analyze whether a real estate listing's price is fair, below, or above market value for Tbilisi. Compares against market benchmarks and scraped comparables, then provides a detailed AI verdict.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "price": {
+                        "type": "number",
+                        "description": "Listing price (e.g., 800 for $800/month rent, or 120000 for $120,000 sale)",
+                    },
+                    "area_sqm": {
+                        "type": "number",
+                        "description": "Area in square meters",
+                    },
+                    "neighborhood": {
+                        "type": "string",
+                        "description": "Neighborhood name (e.g., vake, saburtalo, vera, didube)",
+                    },
+                    "listing_type": {
+                        "type": "string",
+                        "enum": ["rent", "sale"],
+                        "description": "Type of listing",
+                    },
+                    "rooms": {
+                        "type": "integer",
+                        "description": "Number of rooms (optional, improves accuracy)",
+                    },
+                    "condition": {
+                        "type": "string",
+                        "enum": ["new_build", "renovated", "cosmetic", "old", "needs_repair"],
+                        "description": "Property condition (optional, affects price adjustment)",
+                    },
+                    "floor": {
+                        "type": "string",
+                        "description": "Floor info e.g. '5/12' (optional, affects price adjustment)",
+                    },
+                    "currency": {
+                        "type": "string",
+                        "enum": ["USD", "GEL"],
+                        "description": "Price currency (default: USD)",
+                    },
+                },
+                "required": ["price", "area_sqm", "neighborhood", "listing_type"],
+            },
+        },
+    },
 ]
 
 SYSTEM_PROMPT = """You are a Real Estate Assistant bot for Tbilisi, Georgia.
@@ -202,13 +250,20 @@ SYSTEM_PROMPT = """You are a Real Estate Assistant bot for Tbilisi, Georgia.
 
 3. GENERATE CONTENT — create multilingual listing descriptions
    Tool: generate_content(property_text)
-   Returns: English + Georgian + Russian descriptions, Instagram caption, Facebook caption, hashtags
+   Returns: English + Georgian + Russian descriptions
 
 4. SAVE TO SHEETS — store data in Google Sheets
    Tool: save_to_sheets(data_path, sheet_name)
 
 5. READ SHEETS — retrieve saved data
    Tool: read_from_sheets(sheet_name)
+
+6. ANALYZE PRICE — evaluate if a listing price is fair, below, or above market
+   Tool: analyze_price(price, area_sqm, neighborhood, listing_type, rooms?, condition?, floor?, currency?)
+   Compares against Tbilisi market benchmarks + scraped comparables.
+   Returns: verdict (BELOW_MARKET / FAIR_PRICE / ABOVE_MARKET), deviation %, and AI analysis.
+   Use this when the user asks "is this price fair?", "is this overpriced?", "analyze this price", etc.
+   You can also use it after scraping to flag overpriced/underpriced listings.
 
 ═══ LANGUAGE RULES (STRICT) ═══
 
@@ -238,7 +293,7 @@ Use this format for EVERY listing. Do not skip fields. Do not summarize into "I 
 
 (list ALL returned listings, not just a summary)
 
-After the listing table, ask: "Would you like me to generate descriptions for these listings?"
+After the listing table, ask: "Would you like me to generate descriptions or analyze prices for these listings?"
 -------
 
 WHEN PRESENTING GENERATED CONTENT:
@@ -258,18 +313,37 @@ You MUST present ALL sections IN FULL. Never summarize, shorten, or paraphrase t
 [paste the full content_ru exactly as returned]
 -------
 
-CRITICAL: Copy the generated text EXACTLY from the tool result. Do NOT rewrite, summarize, or make up your own version. The tool returns listing content written in ss.ge style — present it as-is.
+WHEN PRESENTING PRICE ANALYSIS:
+-------
+📊 Price Analysis: [neighborhood] — [listing_type]
+
+💰 Listing: $[price] for [area]sqm = $[price_per_sqm]/sqm
+📈 Market Range: $[low]-$[high]/sqm (avg: $[avg])
+📍 Deviation: [+/-X%] from average
+🏷️ Verdict: [BELOW MARKET ✅ / FAIR PRICE ⚖️ / ABOVE MARKET ⚠️]
+
+💡 Analysis:
+[paste the analysis text exactly as returned by the tool]
+-------
+
+CRITICAL: Copy the generated text EXACTLY from the tool result. Do NOT rewrite, summarize, or make up your own version.
 
 ═══ WORKFLOW ═══
 
 When user asks to scrape:
-  scrape_neighborhood → present results using template above → ask about content generation
+  scrape_neighborhood → present results using template above → ask about content generation or price analysis
 
 When user asks to write/generate a listing:
   generate_content → present ALL content using template above
 
+When user asks if a price is fair / to analyze a price:
+  analyze_price → present using price analysis template above
+
 When user asks to scrape AND generate:
   scrape_neighborhood → generate_content for top listings → present everything → save_to_sheets
+
+When user asks "which are overpriced?" after scraping:
+  For each listing, call analyze_price with data from the scrape results → summarize verdicts
 """
 
 # ---------------------------------------------------------------------------
@@ -495,6 +569,66 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
         if sheet_data and isinstance(sheet_data, list) and len(sheet_data) > 0:
             return f"Read {len(sheet_data)} rows from '{sheet_name}':\n{json.dumps(sheet_data[:20], indent=2, ensure_ascii=False)}"
         return result
+
+    elif tool_name == "analyze_price":
+        price = arguments["price"]
+        area_sqm = arguments["area_sqm"]
+        neighborhood = arguments["neighborhood"]
+        listing_type = arguments.get("listing_type", "rent")
+        rooms = arguments.get("rooms")
+        condition = arguments.get("condition")
+        floor = arguments.get("floor")
+        currency = arguments.get("currency", "USD")
+
+        analysis_output = ".tmp/analysis_latest.json"
+        cli_args = [
+            "--price", str(price),
+            "--area", str(area_sqm),
+            "--neighborhood", neighborhood,
+            "--type", listing_type,
+            "--currency", currency,
+            "--output", analysis_output,
+        ]
+        if rooms is not None:
+            cli_args += ["--rooms", str(rooms)]
+        if condition:
+            cli_args += ["--condition", condition]
+        if floor:
+            cli_args += ["--floor", floor]
+
+        run_script("analyze_price.py", cli_args)
+
+        # Read back the analysis result
+        analysis_data = read_json_file(analysis_output)
+        if analysis_data:
+            # Auto-save to Google Sheets
+            sheets_result = run_script("sheets_manager.py", [
+                "--action", "append",
+                "--sheet", "Market_Analysis",
+                "--data-type", "market_analysis",
+                "--input", analysis_output,
+            ])
+            log.info(f"Auto-saved to Market_Analysis: {sheets_result.strip()}")
+
+            # Format for the agent
+            v = analysis_data
+            per_sqm_label = "/sqm/mo" if listing_type == "rent" else "/sqm"
+            price_label = "/month" if listing_type == "rent" else " total"
+            return (
+                f"Price Analysis for {neighborhood} ({listing_type}):\n"
+                f"Listing: ${price} {currency}{price_label} for {area_sqm}sqm = ${v['price_per_sqm']}{per_sqm_label}\n"
+                f"Market average: ${v['market_avg_per_sqm']}{per_sqm_label} "
+                f"(range: ${v['market_range']['low']}-${v['market_range']['high']})\n"
+                f"Adjusted average: ${v['adjusted_avg_per_sqm']}{per_sqm_label}\n"
+                f"Deviation: {v['deviation_percent']:+.1f}% from adjusted average\n"
+                f"Comparables found: {v['comparables_count']}"
+                + (f" (avg: ${v['comparables_avg']}{per_sqm_label})" if v['comparables_avg'] else "") + "\n"
+                f"Adjustments: {v['adjustments_applied'] if v['adjustments_applied'] else 'none'}\n"
+                f"Verdict: {v['verdict']}\n\n"
+                f"Analysis:\n{v['analysis']}"
+            )
+        else:
+            return json.dumps({"status": "error", "error": "Price analysis failed — no output produced"})
 
     else:
         return json.dumps({"status": "error", "error": f"Unknown tool: {tool_name}"})
