@@ -301,13 +301,22 @@ MARKET DATA:
 
 Preliminary verdict: {verdict}
 
-Write the analysis now (3-5 sentences, factual tone):"""
+IMPORTANT: Write the ENTIRE analysis in {language}. Do NOT mix languages.
+Every word must be in {language}. Use {language} real estate terminology.
+Write 3-5 sentences in a factual tone:"""
+
+LANG_MAP = {
+    "ka": "Georgian (ქართული)",
+    "en": "English",
+    "ru": "Russian (Русский)",
+}
 
 
 def ai_analysis(
     listing_data: dict,
     market_context: dict,
     comparables: list[float],
+    lang: str = "en",
 ) -> str:
     """Call OpenAI for a nuanced natural-language analysis."""
     api_key = os.getenv("OPENAI_API_KEY")
@@ -319,6 +328,7 @@ def ai_analysis(
     per_sqm_label = "/sqm/mo" if lt == "rent" else "/sqm"
 
     comp_avg = round(sum(comparables) / len(comparables), 1) if comparables else "N/A"
+    language = LANG_MAP.get(lang, "English")
 
     prompt = ANALYSIS_PROMPT.format(
         neighborhood=listing_data.get("neighborhood", "unknown"),
@@ -339,6 +349,7 @@ def ai_analysis(
         comp_count=len(comparables),
         comp_avg=comp_avg,
         verdict=market_context.get("verdict", "UNKNOWN"),
+        language=language,
     )
 
     try:
@@ -368,6 +379,7 @@ def analyze_listing(
     condition: str | None = None,
     floor: str | None = None,
     currency: str = "USD",
+    lang: str = "en",
 ) -> dict:
     """
     Full price analysis pipeline:
@@ -435,7 +447,7 @@ def analyze_listing(
         "deviation": deviation,
         "verdict": verdict,
     }
-    analysis_text = ai_analysis(listing_data, market_context, comparables)
+    analysis_text = ai_analysis(listing_data, market_context, comparables, lang=lang)
 
     result = {
         "verdict": verdict,
@@ -478,6 +490,8 @@ def main():
     parser.add_argument("--condition", help="Condition: new_build, renovated, cosmetic, old, needs_repair")
     parser.add_argument("--floor", help="Floor (e.g., '5/12')")
     parser.add_argument("--currency", default="USD", help="Currency: USD or GEL")
+    parser.add_argument("--lang", default="en", choices=["en", "ka", "ru"],
+                        help="Output language: en (English), ka (Georgian), ru (Russian)")
 
     # File input mode
     parser.add_argument("--listing-json", help="Path to JSON file with scraped listings")
@@ -520,6 +534,7 @@ def main():
             condition=args.condition,
             floor=listing.get("floor"),
             currency=listing.get("currency", "USD"),
+            lang=args.lang,
         )
     else:
         # Manual mode
@@ -536,6 +551,7 @@ def main():
             condition=args.condition,
             floor=args.floor,
             currency=args.currency,
+            lang=args.lang,
         )
 
     # Save output

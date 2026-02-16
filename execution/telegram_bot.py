@@ -230,6 +230,11 @@ TOOLS = [
                         "enum": ["USD", "GEL"],
                         "description": "Price currency (default: USD)",
                     },
+                    "lang": {
+                        "type": "string",
+                        "enum": ["en", "ka", "ru"],
+                        "description": "Language for the analysis output. Detect from user's message: ka for Georgian, ru for Russian, en for English.",
+                    },
                 },
                 "required": ["price", "area_sqm", "neighborhood", "listing_type"],
             },
@@ -330,7 +335,7 @@ CRITICAL: Copy the generated text EXACTLY from the tool result. Do NOT rewrite, 
 
 ═══ WORKFLOW ═══
 
-When user asks to scrape:
+When user asks to scrape / find / search listings:
   scrape_neighborhood → present results using template above → ask about content generation or price analysis
 
 When user asks to write/generate a listing:
@@ -344,6 +349,20 @@ When user asks to scrape AND generate:
 
 When user asks "which are overpriced?" after scraping:
   For each listing, call analyze_price with data from the scrape results → summarize verdicts
+
+═══ IMPORTANT: WHEN NOT TO SCRAPE ═══
+
+Do NOT call scrape_neighborhood unless the user EXPLICITLY asks to find, search, or scrape listings.
+
+These questions should use analyze_price DIRECTLY (no scraping needed):
+- "What is the average price in Vake?" → analyze_price with typical area (60sqm, 2 rooms)
+- "Is $800/month fair for a 65sqm apartment in Vake?" → analyze_price directly
+- "Compare prices between Vake and Saburtalo" → call analyze_price for each
+- "How much does a 3-bedroom cost in Didube?" → analyze_price with that neighborhood
+- Any question about price, market, fairness, average → analyze_price, NOT scrape
+
+Only scrape when the user says things like:
+- "scrape vake" / "find apartments in vake" / "search saburtalo listings" / "show me what's available"
 """
 
 # ---------------------------------------------------------------------------
@@ -579,6 +598,7 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
         condition = arguments.get("condition")
         floor = arguments.get("floor")
         currency = arguments.get("currency", "USD")
+        lang = arguments.get("lang", "en")
 
         analysis_output = ".tmp/analysis_latest.json"
         cli_args = [
@@ -587,6 +607,7 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
             "--neighborhood", neighborhood,
             "--type", listing_type,
             "--currency", currency,
+            "--lang", lang,
             "--output", analysis_output,
         ]
         if rooms is not None:

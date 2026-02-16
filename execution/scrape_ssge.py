@@ -299,10 +299,21 @@ def extract_listing_details(html: str, url: str, neighborhood: str, lang: str = 
         if rooms_match:
             rooms = int(rooms_match.group(1))
 
-        # Area: "65 m²", "65 sq.m", "65 კვ.მ", "65 კვმ"
-        area_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:m²|sq\.?\s*m|კვ\.?\s*მ|კვმ)", all_text, re.I)
+        # Area extraction — ss.ge shows "1 m² - 25 $" (per-sqm price) before the
+        # actual area like "65m²" or "Total area 65 m²", so we must be careful.
+        # Strategy: first look for labeled area, then fall back to any 2+ digit m² match.
+        area_match = (
+            # "Total area 65 m²" / "ფართობი 65 მ²" / "Area 65m²"
+            re.search(r"(?:Total\s*area|Area|ფართობი)[:\s]*(\d{2,}(?:\.\d+)?)\s*(?:m²|მ²|sq\.?\s*m|კვ\.?\s*მ|კვმ)", all_text, re.I)
+            # "65 m²" / "65m²" — require at least 2 digits to avoid matching "1 m²" from per-sqm price
+            or re.search(r"(\d{2,}(?:\.\d+)?)\s*(?:m²|მ²|sq\.?\s*m|კვ\.?\s*მ|კვმ)", all_text, re.I)
+        )
         if area_match:
             area_sqm = float(area_match.group(1))
+        # Sanity check: no apartment is < 10 sqm
+        if area_sqm is not None and area_sqm < 10:
+            log.warning(f"Area {area_sqm} sqm seems wrong (< 10), discarding")
+            area_sqm = None
 
         # Floor: "floor: 5/12", "სართული: 5/12", "5/12 სართული"
         floor_match = re.search(r"(?:floor|სართული)[:\s]*(\d+\s*/\s*\d+)", all_text, re.I)
