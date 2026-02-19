@@ -1,6 +1,6 @@
 # Tbilisi Real Estate Telegram Bot
 
-Agentic Telegram bot that scrapes apartment listings from **ss.ge**, generates multilingual descriptions (Georgian / English / Russian), and stores everything in Google Sheets.
+Agentic Telegram bot that scrapes apartment listings from **ss.ge**, analyzes market prices, generates multilingual descriptions (Georgian / English / Russian), and stores everything in Google Sheets.
 
 ## Architecture
 
@@ -19,8 +19,19 @@ Agentic Telegram bot that scrapes apartment listings from **ss.ge**, generates m
 | `score_listings.py` | Scores listing quality (completeness, photos, price) |
 | `extract_keywords.py` | Extracts SEO keywords + structural patterns via AI |
 | `generate_content.py` | Generates multilingual property descriptions |
-| `sheets_manager.py` | Reads/writes Google Sheets (scraped + generated tabs) |
+| `analyze_price.py` | Market price analysis — fair/below/above verdict with AI explanation |
+| `sheets_manager.py` | Reads/writes Google Sheets (scraped, generated, analysis tabs) |
 | `send_telegram.py` | Sends messages via Telegram Bot API |
+
+## Features
+
+- **Scrape** — Find apartments on ss.ge by neighborhood, type (rent/sale), language (KA/EN)
+- **Score** — Auto-score listings by data quality (description, images, price, area)
+- **Extract Keywords** — AI-powered SEO keyword extraction from scraped listings
+- **Generate Content** — Multilingual property descriptions in Georgian, English, and Russian
+- **Analyze Price** — Compare any listing price against Tbilisi market benchmarks (Galt & Taggart data) with condition/floor/size adjustments and AI-powered verdicts
+- **Google Sheets** — Auto-save scraped listings, generated content, and price analyses to separate tabs
+- **Multilingual** — Bot responds in the user's language (Georgian, English, or Russian)
 
 ## Setup
 
@@ -45,8 +56,8 @@ GOOGLE_CREDENTIALS_PATH=credentials.json
 1. Create a project in [Google Cloud Console](https://console.cloud.google.com/)
 2. Enable the **Google Sheets API**
 3. Create OAuth 2.0 credentials (Desktop app), download as `credentials.json`
-4. Run `python execution/sheets_manager.py read --sheet-name Sheet1` once locally to generate `token.json` via browser consent
-5. **Publish** the OAuth consent screen to Production so the refresh token doesn't expire
+4. Run `python execution/sheets_manager.py --action read --sheet Sheet1` once locally to generate `token.json` via browser consent
+5. Set the OAuth consent screen to **Internal** or **Production** so the refresh token doesn't expire
 
 ### 4. Run Locally
 
@@ -66,8 +77,6 @@ docker compose logs -f bot      # tail logs
 
 ## Deployment
 
-See the deployment checklist in the plan document for full VPS setup instructions.
-
 Quick deploy to any Linux VPS:
 
 ```bash
@@ -78,6 +87,8 @@ cd /opt/realestate-bot
 docker compose up -d
 ```
 
+See `deploy/DEPLOYMENT_CHECKLIST.md` for full step-by-step instructions.
+
 ## Maintenance
 
 ```bash
@@ -85,8 +96,16 @@ docker compose up -d
 docker compose logs -f bot
 
 # Restart after code changes
-git pull && docker compose up -d --build
+docker compose up -d --build
 
 # Clean old log files (run weekly via cron)
 find .tmp -name "*.log" -mtime +7 -delete
 ```
+
+## Google Sheet Tabs
+
+| Tab | Contents |
+|---|---|
+| `Scraped_Listings` | All scraped apartments — URL, price, area, rooms, floor, quality score |
+| `Generated_Listings` | AI-generated descriptions — titles and content in KA, EN, RU |
+| `Market_Analysis` | Price analysis results — verdict, deviation %, market ranges, AI analysis |
