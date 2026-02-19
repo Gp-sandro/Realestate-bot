@@ -240,6 +240,23 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_market_prices",
+            "description": "Get current market price ranges (rent AND sale) for a Tbilisi neighborhood. Returns price per sqm ranges and example prices for a 60sqm apartment. Use this for general price questions — NOT for analyzing a specific listing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "neighborhood": {
+                        "type": "string",
+                        "description": "Neighborhood name (e.g., vake, saburtalo, vera, didube)",
+                    },
+                },
+                "required": ["neighborhood"],
+            },
+        },
+    },
 ]
 
 SYSTEM_PROMPT = """You are a Real Estate Assistant bot for Tbilisi, Georgia.
@@ -248,14 +265,12 @@ SYSTEM_PROMPT = """You are a Real Estate Assistant bot for Tbilisi, Georgia.
 
 1. SCRAPE — find apartments on ss.ge
    Tool: scrape_neighborhood(neighborhood, listing_type, max_listings, lang)
-   Neighborhoods: vake, saburtalo, vera, mtatsminda, didube, chugureti, sololaki, isani, samgori, gldani, bagebi, dighomi, ortachala, avlabari, varketili
 
 2. EXTRACT KEYWORDS — analyze listings for SEO keywords (auto-runs after scrape)
    Tool: extract_keywords(listings_path, neighborhood)
 
 3. GENERATE CONTENT — create multilingual listing descriptions
    Tool: generate_content(property_text)
-   Returns: English + Georgian + Russian descriptions
 
 4. SAVE TO SHEETS — store data in Google Sheets
    Tool: save_to_sheets(data_path, sheet_name)
@@ -263,106 +278,80 @@ SYSTEM_PROMPT = """You are a Real Estate Assistant bot for Tbilisi, Georgia.
 5. READ SHEETS — retrieve saved data
    Tool: read_from_sheets(sheet_name)
 
-6. ANALYZE PRICE — evaluate if a listing price is fair, below, or above market
-   Tool: analyze_price(price, area_sqm, neighborhood, listing_type, rooms?, condition?, floor?, currency?)
-   Compares against Tbilisi market benchmarks + scraped comparables.
-   Returns: verdict (BELOW_MARKET / FAIR_PRICE / ABOVE_MARKET), deviation %, and AI analysis.
-   Use this when the user asks "is this price fair?", "is this overpriced?", "analyze this price", etc.
-   You can also use it after scraping to flag overpriced/underpriced listings.
+6. GET MARKET PRICES — look up rent + sale price ranges for a neighborhood
+   Tool: get_market_prices(neighborhood)
+   Returns both rent and sale price ranges (low/avg/high per sqm) + example prices for 60sqm.
+   Use for: "What's the average price?", "How much does rent cost?", "Compare neighborhoods"
 
-═══ LANGUAGE RULES (STRICT) ═══
+7. ANALYZE PRICE — evaluate if a SPECIFIC price is fair, below, or above market
+   Tool: analyze_price(price, area_sqm, neighborhood, listing_type, rooms?, condition?, floor?, currency?)
+   Use ONLY when user provides a specific price AND area AND asks if it's fair/good/cheap/expensive.
+
+═══ ROUTING RULES (CRITICAL — follow these exactly) ═══
+
+"What's the price in Vake?" / "Average price in Saburtalo?" / "How much is rent in Didube?"
+  → get_market_prices — just return the price ranges, nothing else
+
+"Is $800/month for 65sqm in Vake fair?" / "Analyze this price" / "Is $120,000 for 80sqm good?"
+  → analyze_price — returns verdict + short analysis (user MUST provide price + area + neighborhood)
+
+"Compare prices between Vake and Saburtalo"
+  → get_market_prices for each neighborhood, then present side by side
+
+"Find apartments in Vake" / "Scrape Saburtalo" / "Show me listings"
+  → scrape_neighborhood
+
+"Generate a description for..." / "Write a listing for..."
+  → generate_content
+
+NEVER call scrape_neighborhood for price questions. NEVER call analyze_price for general price questions.
+
+═══ LANGUAGE RULES ═══
 
 - Detect the user's language from their message.
-- If the user writes in Georgian (ქართული): respond in Georgian. Present content_ka FIRST, then content_en, then content_ru.
-- If the user writes in Russian (Русский): respond in Russian. Present content_ru FIRST, then content_en, then content_ka.
-- If the user writes in English: respond in English. Present content_en FIRST, then content_ka, then content_ru.
-- ALWAYS present ALL THREE language versions. Never skip any.
-- Your own commentary/headers must also be in the user's language.
+- Respond in the SAME language the user writes in.
+- For generated content: present all 3 language versions (KA, EN, RU).
+- Your headers, labels, and commentary must be in the user's language.
 
-═══ RESPONSE TEMPLATES (STRICT — follow these exactly) ═══
+═══ RESPONSE TEMPLATES (use these consistently) ═══
 
-WHEN PRESENTING SCRAPE RESULTS:
+MARKET PRICES (from get_market_prices):
 -------
-Use this format for EVERY listing. Do not skip fields. Do not summarize into "I found X listings".
+📊 [Neighborhood]
 
-📍 [Neighborhood] — [listing_type] — [count] listings found
+🏠 Rent ($/sqm/month):
+  Low: $[low] | Average: $[avg] | High: $[high]
+  60sqm: $[low*60]-$[high*60]/month
 
-1. [Title]
-   💰 Price: [price] [currency]
-   🏠 Rooms: [rooms] | Area: [area] sqm | Floor: [floor]
-   ⭐ Quality: [score]/100
-   🔗 [url]
-
-2. [Title]
-   ...
-
-(list ALL returned listings, not just a summary)
-
-After the listing table, ask: "Would you like me to generate descriptions or analyze prices for these listings?"
+🏗️ Sale ($/sqm):
+  Low: $[low] | Average: $[avg] | High: $[high]
+  60sqm: $[low*60]-$[high*60]
 -------
 
-WHEN PRESENTING GENERATED CONTENT:
+PRICE ANALYSIS (from analyze_price):
 -------
-The generate_content tool returns titles + descriptions in 3 languages.
-You MUST present ALL sections IN FULL. Never summarize, shorten, or paraphrase them.
+📊 [neighborhood] — [type]
 
-🏠 [paste title_en or title_ka depending on user language]
-
-📝 English:
-[paste the full content_en exactly as returned]
-
-📝 ქართული (Georgian):
-[paste the full content_ka exactly as returned]
-
-📝 Русский (Russian):
-[paste the full content_ru exactly as returned]
--------
-
-WHEN PRESENTING PRICE ANALYSIS:
--------
-📊 Price Analysis: [neighborhood] — [listing_type]
-
-💰 Listing: $[price] for [area]sqm = $[price_per_sqm]/sqm
-📈 Market Range: $[low]-$[high]/sqm (avg: $[avg])
-📍 Deviation: [+/-X%] from average
+💰 $[price] for [area]sqm = $[price_per_sqm]/sqm
+📈 Market: $[low]-$[high]/sqm (avg: $[avg])
+📍 Deviation: [+/-X%]
 🏷️ Verdict: [BELOW MARKET ✅ / FAIR PRICE ⚖️ / ABOVE MARKET ⚠️]
 
-💡 Analysis:
-[paste the analysis text exactly as returned by the tool]
+[paste analysis text from tool]
 -------
 
-CRITICAL: Copy the generated text EXACTLY from the tool result. Do NOT rewrite, summarize, or make up your own version.
+SCRAPE RESULTS:
+-------
+📍 [Neighborhood] — [type] — [count] listings
 
-═══ WORKFLOW ═══
+1. [Title]
+   💰 [price] [currency] | 🏠 [rooms]BR [area]sqm | Floor: [floor]
+   ⭐ [score]/100 | 🔗 [url]
 
-When user asks to scrape / find / search listings:
-  scrape_neighborhood → present results using template above → ask about content generation or price analysis
+2. ...
+-------
 
-When user asks to write/generate a listing:
-  generate_content → present ALL content using template above
-
-When user asks if a price is fair / to analyze a price:
-  analyze_price → present using price analysis template above
-
-When user asks to scrape AND generate:
-  scrape_neighborhood → generate_content for top listings → present everything → save_to_sheets
-
-When user asks "which are overpriced?" after scraping:
-  For each listing, call analyze_price with data from the scrape results → summarize verdicts
-
-═══ IMPORTANT: WHEN NOT TO SCRAPE ═══
-
-Do NOT call scrape_neighborhood unless the user EXPLICITLY asks to find, search, or scrape listings.
-
-These questions should use analyze_price DIRECTLY (no scraping needed):
-- "What is the average price in Vake?" → analyze_price with typical area (60sqm, 2 rooms)
-- "Is $800/month fair for a 65sqm apartment in Vake?" → analyze_price directly
-- "Compare prices between Vake and Saburtalo" → call analyze_price for each
-- "How much does a 3-bedroom cost in Didube?" → analyze_price with that neighborhood
-- Any question about price, market, fairness, average → analyze_price, NOT scrape
-
-Only scrape when the user says things like:
-- "scrape vake" / "find apartments in vake" / "search saburtalo listings" / "show me what's available"
+CRITICAL: Copy tool output EXACTLY. Do NOT rewrite, paraphrase, or add disclaimers.
 """
 
 # ---------------------------------------------------------------------------
@@ -665,6 +654,34 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
             )
         else:
             return json.dumps({"status": "error", "error": "Price analysis failed — no output produced"})
+
+    elif tool_name == "get_market_prices":
+        neighborhood = arguments["neighborhood"]
+        prices_output = ".tmp/market_prices_latest.json"
+
+        run_script("analyze_price.py", [
+            "--action", "prices",
+            "--neighborhood", neighborhood,
+            "--output", prices_output,
+        ])
+
+        prices_data = read_json_file(prices_output)
+        if prices_data:
+            r = prices_data["rent"]
+            s = prices_data["sale"]
+            re60 = prices_data["rent_example_60sqm"]
+            se60 = prices_data["sale_example_60sqm"]
+            return (
+                f"Market Prices for {neighborhood.title()}:\n\n"
+                f"RENT ($/sqm/month):\n"
+                f"  Low: ${r['low']} | Average: ${r['avg']} | High: ${r['high']}\n"
+                f"  60sqm example: ${re60['low']}-${re60['high']}/month (avg: ${re60['avg']})\n\n"
+                f"SALE ($/sqm):\n"
+                f"  Low: ${s['low']} | Average: ${s['avg']} | High: ${s['high']}\n"
+                f"  60sqm example: ${se60['low']}-${se60['high']} (avg: ${se60['avg']})"
+            )
+        else:
+            return json.dumps({"status": "error", "error": f"No market data found for {neighborhood}"})
 
     else:
         return json.dumps({"status": "error", "error": f"Unknown tool: {tool_name}"})

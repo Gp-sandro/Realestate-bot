@@ -191,6 +191,43 @@ def apply_adjustments(
 
 
 # ---------------------------------------------------------------------------
+# Simple market prices lookup (no analysis)
+# ---------------------------------------------------------------------------
+
+def get_market_prices(neighborhood: str) -> dict:
+    """Return rent + sale price ranges for a neighborhood. No analysis, no AI."""
+    nb = neighborhood.lower().strip()
+    sale_data = MARKET_DATA["sale"].get(nb)
+    rent_data = MARKET_DATA["rent"].get(nb)
+
+    if not sale_data:
+        all_sale = [v["avg"] for v in MARKET_DATA["sale"].values()]
+        avg = round(sum(all_sale) / len(all_sale))
+        sale_data = {"low": round(avg * 0.8), "avg": avg, "high": round(avg * 1.2)}
+
+    if not rent_data:
+        all_rent = [v["avg"] for v in MARKET_DATA["rent"].values()]
+        avg = round(sum(all_rent) / len(all_rent), 1)
+        rent_data = {"low": round(avg * 0.8, 1), "avg": avg, "high": round(avg * 1.2, 1)}
+
+    return {
+        "neighborhood": nb,
+        "rent": rent_data,
+        "sale": sale_data,
+        "rent_example_60sqm": {
+            "low": round(rent_data["low"] * 60),
+            "avg": round(rent_data["avg"] * 60),
+            "high": round(rent_data["high"] * 60),
+        },
+        "sale_example_60sqm": {
+            "low": round(sale_data["low"] * 60),
+            "avg": round(sale_data["avg"] * 60),
+            "high": round(sale_data["high"] * 60),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # Comparables from scraped data
 # ---------------------------------------------------------------------------
 
@@ -269,41 +306,21 @@ def calculate_position(
 # AI analysis
 # ---------------------------------------------------------------------------
 
-ANALYSIS_PROMPT = """You are a Tbilisi real estate market analyst. Given the data below,
-provide a concise 3-5 sentence analysis of whether this listing's price is fair.
+ANALYSIS_PROMPT = """You are a Tbilisi real estate price analyst. Write a SHORT verdict (2-3 sentences max).
 
-Consider:
-- How the price compares to the market average and range for this neighborhood
-- The condition/renovation status and how that affects value
-- Floor position (ground floor is less desirable, higher floors have views)
-- Number of comparables found (more data = more confident verdict)
-- Any factors that could explain the deviation (location micro-factors, building age, etc.)
+RULES:
+- ONLY discuss data that is provided. If condition/floor/rooms is "N/A" or "unknown", do NOT mention it at all.
+- Never say "the condition is unknown" or "the floor is not specified". Just skip those points.
+- State the price, how it compares to market, and the verdict. That's it.
+- Use specific numbers from the data below.
 
-Be specific with numbers. State the verdict clearly. Write for someone deciding whether
-to rent/buy this property. Keep it factual, not salesy.
+DATA:
+{neighborhood} | {listing_type} | ${price}{price_label} | {area}sqm | ${price_per_sqm}{per_sqm_label}
+Market: ${market_avg}{per_sqm_label} (${market_low}-${market_high}) | Deviation: {deviation}%
+{extras}
+Verdict: {verdict}
 
-LISTING DATA:
-- Neighborhood: {neighborhood}
-- Type: {listing_type}
-- Price: ${price} {price_label}
-- Area: {area} sqm
-- Rooms: {rooms}
-- Floor: {floor}
-- Condition: {condition}
-- Price per sqm: ${price_per_sqm}{per_sqm_label}
-
-MARKET DATA:
-- Market average: ${market_avg}{per_sqm_label} (range: ${market_low}-${market_high})
-- Deviation from average: {deviation}%
-- Adjusted market average (for this condition/floor): ${adjusted_avg}{per_sqm_label}
-- Comparables found: {comp_count} similar listings
-- Comparables average: ${comp_avg}{per_sqm_label}
-
-Preliminary verdict: {verdict}
-
-IMPORTANT: Write the ENTIRE analysis in {language}. Do NOT mix languages.
-Every word must be in {language}. Use {language} real estate terminology.
-Write 3-5 sentences in a factual tone:"""
+Write the ENTIRE response in {language}. Do NOT mix languages. 2-3 sentences only:"""
 
 LANG_MAP = {
     "ka": "Georgian (ქართული)",
@@ -318,7 +335,7 @@ def ai_analysis(
     comparables: list[float],
     lang: str = "en",
 ) -> str:
-    """Call OpenAI for a nuanced natural-language analysis."""
+    """Call OpenAI for a short, factual verdict. 2-3 sentences, no filler."""
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         return "AI analysis unavailable (no API key)."
@@ -326,9 +343,23 @@ def ai_analysis(
     lt = listing_data.get("listing_type", "rent")
     price_label = "/month" if lt == "rent" else " total"
     per_sqm_label = "/sqm/mo" if lt == "rent" else "/sqm"
-
-    comp_avg = round(sum(comparables) / len(comparables), 1) if comparables else "N/A"
     language = LANG_MAP.get(lang, "English")
+
+    # Build extras — only include data points that are actually provided
+    extras_parts = []
+    condition = listing_data.get("condition")
+    if condition and condition != "unknown":
+        extras_parts.append(f"Condition: {condition}")
+    floor = listing_data.get("floor")
+    if floor and floor != "N/A":
+        extras_parts.append(f"Floor: {floor}")
+    rooms = listing_data.get("rooms")
+    if rooms and rooms != "N/A":
+        extras_parts.append(f"Rooms: {rooms}")
+    comp_avg = round(sum(comparables) / len(comparables), 1) if comparables else None
+    if comparables:
+        extras_parts.append(f"Comparables: {len(comparables)} found (avg: ${comp_avg}{per_sqm_label})")
+    extras = " | ".join(extras_parts) if extras_parts else ""
 
     prompt = ANALYSIS_PROMPT.format(
         neighborhood=listing_data.get("neighborhood", "unknown"),
@@ -336,18 +367,13 @@ def ai_analysis(
         price=listing_data.get("price", "N/A"),
         price_label=price_label,
         area=listing_data.get("area", "N/A"),
-        rooms=listing_data.get("rooms", "N/A"),
-        floor=listing_data.get("floor", "N/A"),
-        condition=listing_data.get("condition", "unknown"),
         price_per_sqm=market_context.get("price_per_sqm", "N/A"),
         per_sqm_label=per_sqm_label,
         market_avg=market_context.get("market_avg", "N/A"),
         market_low=market_context.get("market_low", "N/A"),
         market_high=market_context.get("market_high", "N/A"),
         deviation=market_context.get("deviation", "N/A"),
-        adjusted_avg=market_context.get("adjusted_avg", "N/A"),
-        comp_count=len(comparables),
-        comp_avg=comp_avg,
+        extras=extras,
         verdict=market_context.get("verdict", "UNKNOWN"),
         language=language,
     )
@@ -481,7 +507,10 @@ def analyze_listing(
 def main():
     parser = argparse.ArgumentParser(description="Analyze Tbilisi real estate listing price")
 
-    # Manual input mode
+    parser.add_argument("--action", default="analyze", choices=["analyze", "prices"],
+                        help="Action: 'prices' for market lookup, 'analyze' for full price analysis")
+
+    # Manual input mode (for analyze)
     parser.add_argument("--price", type=float, help="Listing price (USD or GEL)")
     parser.add_argument("--area", type=float, help="Area in sqm")
     parser.add_argument("--rooms", type=int, help="Number of rooms")
@@ -493,7 +522,7 @@ def main():
     parser.add_argument("--lang", default="en", choices=["en", "ka", "ru"],
                         help="Output language: en (English), ka (Georgian), ru (Russian)")
 
-    # File input mode
+    # File input mode (for analyze)
     parser.add_argument("--listing-json", help="Path to JSON file with scraped listings")
     parser.add_argument("--index", type=int, default=0, help="Index of listing in JSON array")
 
@@ -502,9 +531,24 @@ def main():
 
     args = parser.parse_args()
 
-    # Determine input mode
+    # --- Action: prices (simple market data lookup) ---
+    if args.action == "prices":
+        if not args.neighborhood:
+            log.error("--neighborhood required for prices action")
+            sys.exit(1)
+
+        result = get_market_prices(args.neighborhood)
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2, ensure_ascii=False)
+
+        log.info(f"Market prices for {args.neighborhood} -> {output_path}")
+        print(json.dumps({"status": "success", "output": str(output_path), "action": "prices"}))
+        return
+
+    # --- Action: analyze (full price analysis) ---
     if args.listing_json:
-        # File mode
         json_path = Path(args.listing_json)
         if not json_path.exists():
             log.error(f"File not found: {json_path}")
@@ -537,9 +581,8 @@ def main():
             lang=args.lang,
         )
     else:
-        # Manual mode
         if not args.price or not args.area or not args.neighborhood:
-            log.error("Manual mode requires --price, --area, and --neighborhood")
+            log.error("Analyze mode requires --price, --area, and --neighborhood")
             sys.exit(1)
 
         result = analyze_listing(
@@ -554,7 +597,6 @@ def main():
             lang=args.lang,
         )
 
-    # Save output
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
