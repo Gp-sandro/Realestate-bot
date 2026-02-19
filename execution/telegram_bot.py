@@ -395,6 +395,21 @@ def run_script(script_name: str, args: list[str]) -> str:
         return json.dumps({"status": "error", "error": str(e)})
 
 
+def detect_language(text: str) -> str:
+    """Detect user language from message text. Returns 'ka', 'ru', or 'en'."""
+    georgian_chars = sum(1 for c in text if '\u10A0' <= c <= '\u10FF' or '\u2D00' <= c <= '\u2D2F')
+    russian_chars = sum(1 for c in text if '\u0400' <= c <= '\u04FF')
+    if georgian_chars > 2:
+        return "ka"
+    if russian_chars > 2:
+        return "ru"
+    return "en"
+
+
+# Stores detected language for the current message being processed
+_current_user_lang = "en"
+
+
 def read_json_file(path: str) -> dict | list | None:
     """Read and parse a JSON file. Returns None on failure."""
     try:
@@ -598,7 +613,7 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
         condition = arguments.get("condition")
         floor = arguments.get("floor")
         currency = arguments.get("currency", "USD")
-        lang = arguments.get("lang", "en")
+        lang = _current_user_lang  # always use detected language, not AI's guess
 
         analysis_output = ".tmp/analysis_latest.json"
         cli_args = [
@@ -663,6 +678,10 @@ def process_message_with_agent(user_message: str, chat_id: str) -> str:
     Process a user message through the OpenAI AI Agent with function calling.
     Returns the final text response to send to the user.
     """
+    global _current_user_lang
+    _current_user_lang = detect_language(user_message)
+    log.info(f"Detected language: {_current_user_lang}")
+
     client = OpenAI(api_key=OPENAI_API_KEY)
 
     messages = [
