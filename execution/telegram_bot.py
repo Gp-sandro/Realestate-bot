@@ -32,6 +32,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -355,6 +356,72 @@ CRITICAL: Copy tool output EXACTLY. Do NOT rewrite, paraphrase, or add disclaime
 """
 
 # ---------------------------------------------------------------------------
+# Direct Telegram helpers (no subprocess overhead)
+# ---------------------------------------------------------------------------
+
+def _send_chunk(chat_id: str, text: str, parse_mode: str = "HTML"):
+    """Send a single Telegram message chunk via direct HTTP."""
+    payload = {"chat_id": chat_id, "text": text}
+    if parse_mode and parse_mode.lower() != "plain":
+        payload["parse_mode"] = parse_mode
+    try:
+        resp = requests.post(f"{TELEGRAM_API}/sendMessage", json=payload, timeout=10)
+        data = resp.json()
+        if not data.get("ok"):
+            log.warning(f"Telegram send error: {data.get('description', 'Unknown')}")
+    except Exception as e:
+        log.error(f"Failed to send message: {e}")
+
+
+def send_direct(chat_id: str, text: str, parse_mode: str = "HTML"):
+    """Send a Telegram message directly (no subprocess). Auto-splits messages > 4096 chars."""
+    MAX_LEN = 4096
+    if len(text) <= MAX_LEN:
+        _send_chunk(chat_id, text, parse_mode)
+        return
+    # Split at paragraph boundaries
+    chunks = []
+    current = ""
+    for para in text.split("\n\n"):
+        if len(current) + len(para) + 2 > MAX_LEN:
+            if current:
+                chunks.append(current.strip())
+            current = para
+        else:
+            current = (current + "\n\n" + para) if current else para
+    if current.strip():
+        chunks.append(current.strip())
+    for chunk in chunks:
+        _send_chunk(chat_id, chunk, parse_mode)
+        time.sleep(0.3)
+
+
+def send_typing_action(chat_id: str):
+    """Send a typing indicator to Telegram (shows for ~5 seconds)."""
+    try:
+        requests.post(
+            f"{TELEGRAM_API}/sendChatAction",
+            json={"chat_id": chat_id, "action": "typing"},
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+
+def keep_typing(chat_id: str, stop_event: threading.Event):
+    """Send typing action every 4 seconds until stop_event is set."""
+    while not stop_event.is_set():
+        send_typing_action(chat_id)
+        stop_event.wait(4)
+
+
+def run_in_background(fn, *args, **kwargs):
+    """Run a function in a daemon background thread. Fire-and-forget."""
+    t = threading.Thread(target=fn, args=args, kwargs=kwargs, daemon=True)
+    t.start()
+
+
+# ---------------------------------------------------------------------------
 # Tool execution
 # ---------------------------------------------------------------------------
 
@@ -395,8 +462,9 @@ def detect_language(text: str) -> str:
     return "en"
 
 
-# Stores detected language for the current message being processed
+# Stores detected language and chat_id for the current message being processed
 _current_user_lang = "en"
+_current_chat_id: str | None = None
 
 
 def read_json_file(path: str) -> dict | list | None:
@@ -466,6 +534,13 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
         lang = arguments.get("lang", "ka")
         output_path = f".tmp/listings_{neighborhood}_{listing_type}_{lang}.json"
 
+        # Immediate feedback — scraping takes 30-60s, user needs to know
+        if _current_chat_id:
+            send_direct(
+                _current_chat_id,
+                f"🔍 Searching {neighborhood.title()} ({listing_type})... ~30-60s"
+            )
+
         # Step 1: Scrape
         run_script("scrape_ssge.py", [
             "--neighborhood", neighborhood,
@@ -482,30 +557,28 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
             "--output", scored_path,
         ])
 
-        # Step 3: Auto-extract keywords from scored listings
-        keywords_path = f".tmp/keywords_{neighborhood}.json"
-        run_script("extract_keywords.py", [
-            "--input", scored_path,
-            "--output", keywords_path,
-        ])
-
-        # Step 4: Auto-save scraped listings to Google Sheets
-        sheets_result = run_script("sheets_manager.py", [
-            "--action", "append",
-            "--sheet", "Scraped_Listings",
-            "--data-type", "listings",
-            "--input", scored_path,
-        ])
-        log.info(f"Auto-saved to Scraped_Listings: {sheets_result.strip()}")
-
-        # Read back the actual scored listings to return to the agent
+        # Read results immediately before launching background tasks
         scored_data = read_json_file(scored_path)
+
+        # Steps 3 & 4: Keywords + Sheets — run in background, don't block response
+        keywords_path = f".tmp/keywords_{neighborhood}.json"
+
+        def _post_scrape_tasks(sp=scored_path, kp=keywords_path):
+            run_script("extract_keywords.py", ["--input", sp, "--output", kp])
+            r = run_script("sheets_manager.py", [
+                "--action", "append",
+                "--sheet", "Scraped_Listings",
+                "--data-type", "listings",
+                "--input", sp,
+            ])
+            log.info(f"Background: keywords extracted, Scraped_Listings saved. {r.strip()}")
+
+        run_in_background(_post_scrape_tasks)
+
         if scored_data:
             summary = format_listings_summary(scored_data)
             return (
                 f"Scraping complete for {neighborhood} ({listing_type}).\n"
-                f"Keywords extracted and saved to {keywords_path}.\n"
-                f"Listings saved to Google Sheets tab 'Scraped_Listings'.\n"
                 f"Scored listings file: {scored_path}\n\n"
                 f"{summary}"
             )
@@ -556,15 +629,17 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
         # Read back the FULL generated content so the agent can present it
         content_data = read_json_file(content_output)
         if content_data:
-            # Auto-save generated content to Google Sheets
-            sheets_result = run_script("sheets_manager.py", [
-                "--action", "append",
-                "--sheet", "Generated_Listings",
-                "--data-type", "content",
-                "--input", content_output,
-            ])
-            log.info(f"Auto-saved to Generated_Listings: {sheets_result.strip()}")
+            # Auto-save in background — don't block the response
+            def _save_content(co=content_output):
+                r = run_script("sheets_manager.py", [
+                    "--action", "append",
+                    "--sheet", "Generated_Listings",
+                    "--data-type", "content",
+                    "--input", co,
+                ])
+                log.info(f"Background: Generated_Listings saved. {r.strip()}")
 
+            run_in_background(_save_content)
             return format_generated_content(content_data)
         else:
             return json.dumps({"status": "error", "error": "Content generation failed — no output file produced"})
@@ -626,14 +701,17 @@ def execute_tool(tool_name: str, arguments: dict) -> str:
         # Read back the analysis result
         analysis_data = read_json_file(analysis_output)
         if analysis_data:
-            # Auto-save to Google Sheets
-            sheets_result = run_script("sheets_manager.py", [
-                "--action", "append",
-                "--sheet", "Market_Analysis",
-                "--data-type", "market_analysis",
-                "--input", analysis_output,
-            ])
-            log.info(f"Auto-saved to Market_Analysis: {sheets_result.strip()}")
+            # Auto-save in background — don't block the response
+            def _save_analysis(ao=analysis_output):
+                r = run_script("sheets_manager.py", [
+                    "--action", "append",
+                    "--sheet", "Market_Analysis",
+                    "--data-type", "market_analysis",
+                    "--input", ao,
+                ])
+                log.info(f"Background: Market_Analysis saved. {r.strip()}")
+
+            run_in_background(_save_analysis)
 
             # Format for the agent
             v = analysis_data
@@ -695,8 +773,9 @@ def process_message_with_agent(user_message: str, chat_id: str) -> str:
     Process a user message through the OpenAI AI Agent with function calling.
     Returns the final text response to send to the user.
     """
-    global _current_user_lang
+    global _current_user_lang, _current_chat_id
     _current_user_lang = detect_language(user_message)
+    _current_chat_id = chat_id
     log.info(f"Detected language: {_current_user_lang}")
 
     client = OpenAI(api_key=OPENAI_API_KEY)
@@ -771,13 +850,8 @@ def get_updates(offset: int = 0) -> list[dict]:
 
 
 def send_reply(chat_id: str, text: str):
-    """Send a reply message via Telegram."""
-    # Use the send_telegram script for consistency
-    run_script("send_telegram.py", [
-        "--chat-id", str(chat_id),
-        "--message", text,
-        "--parse-mode", "HTML",
-    ])
+    """Send a reply message via Telegram (direct HTTP, no subprocess)."""
+    send_direct(str(chat_id), text, parse_mode="HTML")
 
 
 def main():
@@ -807,6 +881,10 @@ def main():
 
                 log.info(f"Received from {chat_id}: {text[:100]}")
 
+                # Start typing indicator immediately — user sees feedback within ~100ms
+                stop_typing = threading.Event()
+                run_in_background(keep_typing, str(chat_id), stop_typing)
+
                 # Process through AI Agent
                 try:
                     response = process_message_with_agent(text, str(chat_id))
@@ -814,6 +892,8 @@ def main():
                 except Exception as e:
                     log.error(f"Agent error: {e}")
                     send_reply(chat_id, "Sorry, an error occurred while processing your request. Please try again.")
+                finally:
+                    stop_typing.set()  # Stop typing indicator
 
         except KeyboardInterrupt:
             log.info("Bot stopped by user")
